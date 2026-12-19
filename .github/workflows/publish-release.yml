@@ -1,0 +1,33 @@
+name: Publish x86_64 DMG Release
+
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built DMG artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh run download 50468296105 -R "${{ github.repository }}" -n OpenSkydive-0.1.21-macOS-x86_64-dmg -D dist
+          ls -lh dist/
+          sha256sum dist/OpenSkydive-0.1.21-x86_64.dmg
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.1.21-x86_64 dist/OpenSkydive-0.1.21-x86_64.dmg \
+            --repo "${{ github.repository }}" \
+            --title "OpenSkydive v0.1.21 (macOS x86_64 Intel - Unofficial Build)" \
+            --notes "Unofficial macOS x86_64 (Intel) build of Mars-CRM-Agent/OpenSkydive v0.1.21 (MIT license), built via GitHub Actions on macos-26-intel with zero source code modifications (ad-hoc signed, not notarized). First launch on macOS: run \`xattr -cr /Applications/OpenSkydive.app\` if blocked by Gatekeeper."
