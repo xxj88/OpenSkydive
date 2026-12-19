@@ -1,12 +1,15 @@
 #!/bin/zsh
 # Build OpenSkydive.app: compile the Swift app, embed the JS service and a Node runtime, sign.
 #
-#   app/build.sh [--no-node] [--no-native] [--identity "<codesign identity>" | --adhoc] [--notarize] [--worktree-service] [--install] [--open]
+#   app/build.sh [--no-node] [--no-native] [--identity "<codesign identity>" | --adhoc] [--arch arm64|x86_64] [--notarize] [--worktree-service] [--install] [--open]
 #
 # Output: app/build/OpenSkydive.app. The service is the committed HEAD of bin, src and package.json
 # plus the installed node_modules (--worktree-service: the working tree). Node comes from $NODE or
 # `command -v node`. With no identity flag the first "Developer ID Application" identity is used,
 # else ad-hoc. On a host with cpu-build-gate the compile runs through it.
+# --arch builds for that CPU architecture (arm64 or x86_64; default: the host's). On Apple silicon
+# --arch x86_64 cross-compiles the Swift app and the native helper; pass an x86_64 node as $NODE so
+# the bundled runtime matches. On an Intel Mac the default already is x86_64.
 # --notarize also writes app/build/OpenSkydive-<version>.zip, notarized and stapled. It reads
 # NOTARY_PROFILE (a notarytool keychain profile) or NOTARY_KEY_PATH, NOTARY_KEY_ID and
 # NOTARY_ISSUER_ID (an App Store Connect API key).
@@ -24,6 +27,7 @@ OUT="$APP_DIR/build/OpenSkydive.app"
 EMBED_NODE=1
 EMBED_NATIVE=1
 IDENTITY=""
+ARCH=""
 OPEN=0
 NOTARIZE=0
 WORKTREE_SERVICE=0
@@ -34,6 +38,7 @@ while (( $# )); do
     --no-native) EMBED_NATIVE=0 ;;
     --identity) IDENTITY="$2"; shift ;;
     --adhoc) IDENTITY="-" ;;
+    --arch) ARCH="$2"; shift ;;
     --open) OPEN=1 ;;
     --notarize) NOTARIZE=1 ;;
     --worktree-service) WORKTREE_SERVICE=1 ;;
@@ -42,15 +47,20 @@ while (( $# )); do
   esac
   shift
 done
+[[ -z "$ARCH" || "$ARCH" == "arm64" || "$ARCH" == "x86_64" ]] || { print -u2 "--arch takes arm64 or x86_64"; exit 2; }
 
 # 1. Compile. The compiler also lists every localizable string (String(localized:), SwiftUI literals) for the
 #    l10n check in step 3.
 LOC_KEYS="$APP_DIR/build/localized-strings"
 rm -rf "$LOC_KEYS"; mkdir -p "$LOC_KEYS"
-BUILD=(swift build -c release --package-path "$APP_DIR"
+BUILD=(swift build -c release)
+[[ -n "$ARCH" ]] && BUILD+=(--arch "$ARCH")
+BUILD+=(--package-path "$APP_DIR"
   -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$LOC_KEYS")
 if command -v cpu-build-gate >/dev/null; then cpu-build-gate run -- "${BUILD[@]}"; else "${BUILD[@]}"; fi
-BIN="$(swift build -c release --package-path "$APP_DIR" --show-bin-path)/OpenSkydive"
+SHOW=(swift build -c release --package-path "$APP_DIR" --show-bin-path)
+[[ -n "$ARCH" ]] && SHOW+=(--arch "$ARCH")
+BIN="$("${SHOW[@]}")/OpenSkydive"
 
 # 2. Bundle layout.
 VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/package.json" | head -1)
@@ -139,7 +149,9 @@ SIGN=(codesign --force "$STAMP" --options runtime --sign "$IDENTITY")
 # The helper signs itself (its own entitlements) with the same identity, so its TCC grants match
 # the copy native/build.sh installs; it is nested before the outer app is signed.
 if (( EMBED_NATIVE )) && [[ -x "$ROOT/native/build.sh" ]]; then
-  "$ROOT/native/build.sh" --identity "$IDENTITY"
+  NATIVE_ARGS=(--identity "$IDENTITY")
+  [[ -n "$ARCH" ]] && NATIVE_ARGS+=(--arch "$ARCH")
+  "$ROOT/native/build.sh" "${NATIVE_ARGS[@]}"
   mkdir -p "$OUT/Contents/Helpers"
   ditto "$ROOT/native/build/OpenSkydiveNative.app" "$OUT/Contents/Helpers/OpenSkydiveNative.app"
 elif (( EMBED_NATIVE )); then
@@ -150,7 +162,7 @@ if (( EMBED_NODE )); then
 fi
 "${SIGN[@]}" --entitlements "$APP_DIR/Support/app.entitlements" "$OUT"
 codesign --verify --deep --strict "$OUT"
-print "built $OUT ($VERSION build $BUILD_NO, signed by ${IDENTITY})"
+print "built $OUT ($VERSION build $BUILD_NO, signed by ${IDENTITY}${ARCH:+, arch $ARCH})"
 
 # 6. Notarize and staple, then zip for distribution.
 if (( NOTARIZE )); then

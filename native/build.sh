@@ -1,16 +1,18 @@
 #!/bin/zsh
 # Build OpenSkydiveNative.app: compile the Swift helper, assemble the LSUIElement bundle, sign.
 #
-#   native/build.sh [--identity "<codesign identity>" | --adhoc] [--install] [--open]
+#   native/build.sh [--identity "<codesign identity>" | --adhoc] [--arch arm64|x86_64] [--install] [--open]
 #
 # Output: native/build/OpenSkydiveNative.app. Uses the first "Developer ID Application" identity
 # when none is given, so TCC Accessibility and Screen Recording grants persist across rebuilds.
+# --arch builds for that CPU architecture (default: the host's); x86_64 cross-compiles on Apple silicon.
 set -euo pipefail
 
 NATIVE_DIR=${0:A:h}
 ROOT=${NATIVE_DIR:h}
 OUT="$NATIVE_DIR/build/OpenSkydiveNative.app"
 IDENTITY=""
+ARCH=""
 INSTALL=0
 OPEN=0
 
@@ -18,17 +20,23 @@ while (( $# )); do
   case "$1" in
     --identity) IDENTITY="$2"; shift ;;
     --adhoc) IDENTITY="-" ;;
+    --arch) ARCH="$2"; shift ;;
     --install) INSTALL=1 ;;
     --open) OPEN=1 ;;
     *) print -u2 "unknown option $1"; exit 2 ;;
   esac
   shift
 done
+[[ -z "$ARCH" || "$ARCH" == "arm64" || "$ARCH" == "x86_64" ]] || { print -u2 "--arch takes arm64 or x86_64"; exit 2; }
 
 # 1. Compile through cpu-build-gate when available.
-BUILD=(swift build -c release --package-path "$NATIVE_DIR")
+BUILD=(swift build -c release)
+[[ -n "$ARCH" ]] && BUILD+=(--arch "$ARCH")
+BUILD+=(--package-path "$NATIVE_DIR")
 if command -v cpu-build-gate >/dev/null; then cpu-build-gate run -- "${BUILD[@]}"; else "${BUILD[@]}"; fi
-BIN="$(swift build -c release --package-path "$NATIVE_DIR" --show-bin-path)/OSDNative"
+SHOW=(swift build -c release --package-path "$NATIVE_DIR" --show-bin-path)
+[[ -n "$ARCH" ]] && SHOW+=(--arch "$ARCH")
+BIN="$("${SHOW[@]}")/OSDNative"
 
 # 2. Bundle layout.
 VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/package.json" | head -1)
@@ -48,7 +56,7 @@ STAMP=--timestamp
 codesign --force "$STAMP" --options runtime --sign "$IDENTITY" \
   --entitlements "$NATIVE_DIR/Support/helper.entitlements" "$OUT"
 codesign --verify --deep --strict "$OUT"
-print "built $OUT ($VERSION build $BUILD_NO, signed by ${IDENTITY})"
+print "built $OUT ($VERSION build $BUILD_NO, signed by ${IDENTITY}${ARCH:+, arch $ARCH})"
 
 # 4. Optional install into /Applications.
 if (( INSTALL )); then

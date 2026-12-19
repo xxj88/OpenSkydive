@@ -38,6 +38,14 @@ the app then looks for Node in `OPENSKYDIVE_NODE`, Homebrew, `/usr/local/bin` an
 Requirements: macOS 14 or later (Liquid Glass on macOS 26 and later), Xcode command line tools,
 Node 20 or later for the build.
 
+For an Intel (x86_64) build use `--arch x86_64`; pass an x86_64 Node binary as `NODE` so the bundled
+runtime matches (on an Intel Mac the defaults already are x86_64):
+
+```sh
+NODE=/path/to/node-v22-darwin-x64/bin/node app/build.sh --adhoc --arch x86_64
+app/dmg.sh --adhoc           # ad-hoc signed image: app/build/OpenSkydive-<version>.dmg
+```
+
 ## Environment and launch options
 
 | Name | Effect |

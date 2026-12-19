@@ -1,0 +1,87 @@
+name: macOS x86_64
+
+# Builds the macOS app for Intel (x86_64) on the Intel macOS 15 runner and packages
+# OpenSkydive-<version>-x86_64.dmg: the Swift app, the native helper and the bundled Node
+# runtime are all x86_64. (On an Apple silicon Mac the same build is `app/build.sh --adhoc
+# --arch x86_64` with an x86_64 Node as $NODE; here the Intel runner already is x86_64.)
+# The image is ad-hoc signed (no Developer ID here), so a downloaded copy needs the quarantine
+# flag cleared once: right-click the app > Open, or
+# `xattr -dr com.apple.quarantine /Applications/OpenSkydive.app`.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [macos-x86_64]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: x86_64 DMG (macos-15-intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest installed Xcode
+        run: |
+          set -eux
+          ls -d /Applications/Xcode*.app || true
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+          swift --version
+          xcrun metal --version || true
+          xcrun actool --version || true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install service dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Fetch the Intel (x86_64) Node runtime
+        run: |
+          set -eux
+          NODE_VERSION=v22.12.0
+          curl -fsSL -o node-x64.tar.gz "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-darwin-x64.tar.gz"
+          tar -xzf node-x64.tar.gz
+          NODE_X64="$PWD/node-$NODE_VERSION-darwin-x64/bin/node"
+          file "$NODE_X64"
+          lipo -archs "$NODE_X64"
+          echo "NODE_X64=$NODE_X64" >> "$GITHUB_ENV"
+
+      - name: Build OpenSkydive.app for x86_64
+        run: NODE="$NODE_X64" app/build.sh --adhoc --arch x86_64
+
+      - name: Verify every Mach-O is x86_64
+        run: |
+          set -eu
+          APP=app/build/OpenSkydive.app
+          for f in "$APP/Contents/MacOS/OpenSkydive" \
+                   "$APP/Contents/Resources/runtime/node" \
+                   "$APP/Contents/Helpers/OpenSkydiveNative.app/Contents/MacOS/OSDNative"; do
+            echo "$f: $(lipo -archs "$f")"
+            lipo -archs "$f" | grep -qw x86_64
+            ! lipo -archs "$f" | grep -qw arm64
+          done
+          codesign --verify --deep --strict "$APP"
+
+      - name: Package DMG
+        run: |
+          set -eu
+          VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)
+          app/dmg.sh --adhoc
+          mkdir -p dist
+          cp "app/build/OpenSkydive-$VERSION.dmg" "dist/OpenSkydive-$VERSION-x86_64.dmg"
+          ls -la dist
+          shasum -a 256 dist/*.dmg | tee dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenSkydive-x86_64-dmg
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
