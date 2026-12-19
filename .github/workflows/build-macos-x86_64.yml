@@ -1,1 +1,84 @@
+name: Build macOS x86_64 DMG
 
+on:
+  push:
+    paths:
+      - '.github/workflows/build-macos-x86_64.yml'
+  workflow_dispatch:
+
+jobs:
+  build-x86_64:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js (x64)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          architecture: 'x64'
+
+      - name: Verify Intel toolchain
+        run: |
+          uname -m
+          sw_vers
+          swift --version
+          xcodebuild -version
+          xcrun --find metal
+          node -v
+          node -p "process.arch"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build OpenSkydive.app and OpenSkydiveNative.app (ad-hoc signed)
+        run: |
+          chmod +x app/build.sh native/build.sh
+          zsh app/build.sh --adhoc
+
+      - name: Verify x86_64 binaries
+        run: |
+          file app/build/OpenSkydive.app/Contents/MacOS/OpenSkydive
+          file app/build/OpenSkydive.app/Contents/Helpers/OpenSkydiveNative.app/Contents/MacOS/OSDNative
+          file app/build/OpenSkydive.app/Contents/Resources/runtime/node
+          lipo -archs app/build/OpenSkydive.app/Contents/MacOS/OpenSkydive
+          lipo -archs app/build/OpenSkydive.app/Contents/Helpers/OpenSkydiveNative.app/Contents/MacOS/OSDNative
+          lipo -archs app/build/OpenSkydive.app/Contents/Resources/runtime/node
+          codesign --verify --deep --strict --verbose=2 app/build/OpenSkydive.app
+
+      - name: Package DMG
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          APP="app/build/OpenSkydive.app"
+          DMG="app/build/OpenSkydive-${VERSION}-x86_64.dmg"
+          rm -f "$DMG"
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          ditto "$APP" "$STAGE/OpenSkydive.app"
+          node app/dmg-spec.js "$STAGE/OpenSkydive.app" > "$STAGE/dmg.json"
+          if ! npx --yes appdmg@0.6.6 "$STAGE/dmg.json" "$DMG"; then
+            echo "appdmg failed, falling back to hdiutil"
+            ln -s /Applications "$STAGE/Applications"
+            rm -f "$STAGE/dmg.json"
+            hdiutil create -volname "OpenSkydive" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          fi
+          MNT="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$MNT" "$DMG"
+          codesign --verify --deep --strict "$MNT/OpenSkydive.app"
+          hdiutil detach "$MNT"
+          rmdir "$MNT"
+          ls -lh "$DMG"
+          shasum -a 256 "$DMG"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenSkydive-${{ env.VERSION }}-macOS-x86_64-dmg
+          path: app/build/OpenSkydive-${{ env.VERSION }}-x86_64.dmg
+          if-no-files-found: error
+          retention-days: 30
